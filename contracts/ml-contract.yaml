@@ -1,0 +1,290 @@
+openapi: "3.1.0"
+info:
+  title: QuakeScope ML Service API
+  version: "1.0.0"
+  description: |
+    ML model serving endpoints for QuakeScope.
+    Each tier adds new endpoints. L0 = alert prediction, L1 = magnitude estimation, L2 = anomaly detection.
+
+servers:
+  - url: http://localhost:8001
+    description: Local ML service
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+                  model_version:
+                    type: string
+                    example: "v1.0"
+
+  /predict/alert:
+    post:
+      summary: "Predict PAGER alert level (L0)"
+      operationId: predictAlert
+      description: |
+        Predicts PAGER alert level (green/yellow/orange/red) from seismological features.
+        Trained on events WHERE alert_level IS NOT NULL (~8k events, 2010-2024).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertPredictionRequest"
+            example:
+              mag: 6.1
+              depth_km: 10.0
+              felt: 450
+              nst: 89
+              gap: 32
+              rms: 0.8
+              dmin: 0.2
+              tsunami: false
+              latitude: 35.7
+              longitude: -117.5
+      responses:
+        "200":
+          description: Alert prediction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertPredictionResponse"
+              example:
+                alert_level: "yellow"
+                confidence: 0.73
+                feature_importance:
+                  mag: 0.35
+                  depth_km: 0.22
+                  felt: 0.18
+                  nst: 0.08
+                  gap: 0.07
+                  latitude: 0.05
+                  longitude: 0.03
+                  rms: 0.01
+                  dmin: 0.01
+        "422":
+          description: Invalid input
+
+  /predict/magnitude:
+    post:
+      summary: "Estimate magnitude from partial station data (L1)"
+      operationId: predictMagnitude
+      description: |
+        Predicts final reviewed magnitude before all stations report.
+        Useful for early warning when only partial station data is available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MagnitudePredictionRequest"
+            example:
+              nst: 12
+              gap: 120
+              rms: 1.2
+              dmin: 0.8
+              depth_km: 15.0
+              latitude: 36.1
+              longitude: -120.3
+      responses:
+        "200":
+          description: Magnitude estimation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MagnitudePredictionResponse"
+              example:
+                predicted_magnitude: 4.2
+                confidence_interval: [3.8, 4.6]
+                model_version: "v1.2"
+
+  /detect/anomaly:
+    post:
+      summary: "Detect anomalous seismic events (L2)"
+      operationId: detectAnomaly
+      description: |
+        Flags unusual events using isolation forest + autoencoder ensemble.
+        Examples: deep quakes in shallow zones, high magnitude with low felt reports.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnomalyDetectionRequest"
+            example:
+              id: "us7000abcd"
+              mag: 5.5
+              depth_km: 600
+              felt: 0
+              nst: 5
+              gap: 250
+              rms: 2.1
+              dmin: 3.5
+              tsunami: false
+              latitude: -20.5
+              longitude: 170.2
+      responses:
+        "200":
+          description: Anomaly detection result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnomalyDetectionResponse"
+              example:
+                is_anomaly: true
+                anomaly_score: 0.92
+                anomaly_type: "deep_quake_low_stations"
+                explanation:
+                  primary_factor: "Depth 600km with only 5 stations — unusual for deep events"
+                  contributing_factors:
+                    - "High azimuthal gap (250°)"
+                    - "Zero felt reports despite M5.5"
+
+components:
+  schemas:
+    AlertPredictionRequest:
+      type: object
+      required: [mag, depth_km, latitude, longitude]
+      properties:
+        mag:
+          type: number
+        depth_km:
+          type: number
+        felt:
+          type: integer
+          nullable: true
+        nst:
+          type: integer
+          nullable: true
+        gap:
+          type: number
+          nullable: true
+        rms:
+          type: number
+          nullable: true
+        dmin:
+          type: number
+          nullable: true
+          description: "In degrees (1° ≈ 111 km)"
+        tsunami:
+          type: boolean
+        latitude:
+          type: number
+        longitude:
+          type: number
+
+    AlertPredictionResponse:
+      type: object
+      properties:
+        alert_level:
+          type: string
+          enum: [green, yellow, orange, red]
+        confidence:
+          type: number
+          description: "Model confidence (0-1)"
+        feature_importance:
+          type: object
+          additionalProperties:
+            type: number
+          description: "Top feature contributions"
+
+    MagnitudePredictionRequest:
+      type: object
+      required: [nst, depth_km, latitude, longitude]
+      properties:
+        nst:
+          type: integer
+        gap:
+          type: number
+          nullable: true
+        rms:
+          type: number
+          nullable: true
+        dmin:
+          type: number
+          nullable: true
+        depth_km:
+          type: number
+        latitude:
+          type: number
+        longitude:
+          type: number
+
+    MagnitudePredictionResponse:
+      type: object
+      properties:
+        predicted_magnitude:
+          type: number
+        confidence_interval:
+          type: array
+          items:
+            type: number
+          minItems: 2
+          maxItems: 2
+        model_version:
+          type: string
+
+    AnomalyDetectionRequest:
+      type: object
+      required: [mag, depth_km, latitude, longitude]
+      properties:
+        id:
+          type: string
+        mag:
+          type: number
+        depth_km:
+          type: number
+        felt:
+          type: integer
+          nullable: true
+        nst:
+          type: integer
+          nullable: true
+        gap:
+          type: number
+          nullable: true
+        rms:
+          type: number
+          nullable: true
+        dmin:
+          type: number
+          nullable: true
+        tsunami:
+          type: boolean
+        latitude:
+          type: number
+        longitude:
+          type: number
+
+    AnomalyDetectionResponse:
+      type: object
+      properties:
+        is_anomaly:
+          type: boolean
+        anomaly_score:
+          type: number
+          description: "0-1, higher = more anomalous"
+        anomaly_type:
+          type: string
+          nullable: true
+        explanation:
+          type: object
+          properties:
+            primary_factor:
+              type: string
+            contributing_factors:
+              type: array
+              items:
+                type: string
